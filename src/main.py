@@ -1,14 +1,17 @@
 """Точка входа: запуск приложения из командной строки.
 
-Этап 1: приложение читает конфигурацию и выводит все параметры
-в формате ключ-значение. Вывод параметров нужен только на этом этапе,
-на следующих этапах его заменит основная логика.
+Этап 1: приложение читало конфигурацию и выводило параметры.
+Этап 2: вывод параметров убрали (он нужен был только на первом этапе).
+Теперь приложение получает прямые зависимости пакета из pom.xml
+и печатает их. Тестовый режим с файлом графа появится на этапе 3.
 """
 
 import argparse
 import sys
 
 from src.config import ConfigError, load_config
+from src.maven import get_direct_dependencies
+from src.pom import PomError
 
 DEFAULT_CONFIG = "config.ini"
 EXIT_ERROR = 1
@@ -27,22 +30,45 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def print_config(config):
-    """Выводит все параметры в формате ключ-значение."""
-    for key, value in config.as_pairs():
-        print(f"{key} = {value}")
+def format_dependency(dep):
+    """Одна строка вывода: groupId:artifactId:version (scope)."""
+    notes = dep.scope + (", optional" if dep.optional else "")
+    return f"{dep.name}:{dep.version or '?'} ({notes})"
+
+
+def print_dependencies(config, dependencies):
+    """Печатает заголовок и список прямых зависимостей."""
+    print(f"Прямые зависимости {config.package_name}:{config.version}")
+    if not dependencies:
+        print("  зависимостей нет")
+    for dep in dependencies:
+        print(f"  {format_dependency(dep)}")
+
+
+def run(config):
+    """Выполняет основную работу этапа 2 и возвращает код выхода."""
+    if config.test_mode:
+        print("Тестовый режим пока не поддерживается (этап 3)",
+              file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        dependencies = get_direct_dependencies(config)
+    except PomError as error:
+        print(f"Ошибка: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    print_dependencies(config, dependencies)
+    return 0
 
 
 def main(argv=None):
-    """Запускает приложение и возвращает код выхода."""
+    """Читает конфигурацию, запускает работу и возвращает код выхода."""
     args = parse_args(argv)
     try:
         config = load_config(args.config)
     except ConfigError as error:
         print(f"Ошибка конфигурации: {error}", file=sys.stderr)
         return EXIT_ERROR
-    print_config(config)
-    return 0
+    return run(config)
 
 
 if __name__ == "__main__":
