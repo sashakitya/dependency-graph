@@ -5,6 +5,7 @@
 модуль pom. Менеджеры пакетов не используются, только стандартный urllib.
 """
 
+import sys
 import urllib.error
 import urllib.request
 
@@ -21,6 +22,8 @@ from src.pom import (
 POM_TIMEOUT_SECONDS = 15
 MAX_PARENT_DEPTH = 10
 MAX_IMPORT_DEPTH = 5
+GRAPH_SCOPES = ("compile", "runtime")
+UNKNOWN_VERSION = "?"
 HTTP_NOT_FOUND = 404
 
 
@@ -93,19 +96,72 @@ def merge_managed(roots, props, repository, fetch, depth=0):
     return managed
 
 
-def get_direct_dependencies(config, fetch=fetch_text):
-    """Возвращает список прямых зависимостей пакета из config.
+def dependencies_of(repository, coordinates, fetch=fetch_text):
+    """Возвращает прямые зависимости пакета (group, artifact, version).
 
     Учитываются зависимости, унаследованные от родительских pom.
     Параметр fetch можно заменить в тестах, чтобы не ходить в сеть.
     """
-    group, artifact = config.package_name.split(":")
-    coordinates = (group, artifact, config.version)
-    roots = load_chain(config.repository, coordinates, fetch)
+    roots = load_chain(repository, coordinates, fetch)
     props = merge_properties(roots)
-    managed = merge_managed(roots, props, config.repository, fetch)
+    managed = merge_managed(roots, props, repository, fetch)
     found = {}
     for root in reversed(roots):
         for dep in root_dependencies(root, props, managed):
             found[dep.name] = dep
     return list(found.values())
+
+
+def get_direct_dependencies(config, fetch=fetch_text):
+    """Прямые зависимости пакета из настроек config (этап 2)."""
+    group, artifact = config.package_name.split(":")
+    coordinates = (group, artifact, config.version)
+    return dependencies_of(config.repository, coordinates, fetch)
+
+
+def node_id(dep):
+    """Имя узла графа: groupId:artifactId:version."""
+    return f"{dep.name}:{dep.version or UNKNOWN_VERSION}"
+
+
+def graph_children(deps):
+    """Выбирает из зависимостей те, что попадают в граф (этап 3).
+
+    Берём только compile и runtime без optional: так Maven ведёт себя
+    для транзитивных зависимостей. Test и provided в граф не попадают.
+    """
+    ids = []
+    for dep in deps:
+        if dep.scope in GRAPH_SCOPES and not dep.optional:
+            child = node_id(dep)
+            if child not in ids:
+                ids.append(child)
+    return ids
+
+
+def load_children(repository, node, root, fetch):
+    """Зависимости одного узла. Ошибка у корня пробрасывается дальше,
+    у остальных узлов даёт предупреждение и пустой список."""
+    group, artifact, version = node.split(":")
+    if version == UNKNOWN_VERSION:
+        return []
+    try:
+        deps = dependencies_of(repository, (group, artifact, version), fetch)
+    except PomError as error:
+        if node == root:
+            raise
+        print(f"Предупреждение: {node}: {error}", file=sys.stderr)
+        return []
+    return graph_children(deps)
+
+
+def make_children(repository, root, fetch=fetch_text):
+    """Делает функцию 'узел -> список зависимостей' с кэшем для DFS."""
+    cache = {}
+
+    def children(node):
+        if node not in cache:
+            cache[node] = load_children(repository, node, root, fetch)
+        return cache[node]
+
+    return children

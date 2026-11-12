@@ -1,17 +1,20 @@
 """Точка входа: запуск приложения из командной строки.
 
 Этап 1: приложение читало конфигурацию и выводило параметры.
-Этап 2: вывод параметров убрали (он нужен был только на первом этапе).
-Теперь приложение получает прямые зависимости пакета из pom.xml
-и печатает их. Тестовый режим с файлом графа появится на этапе 3.
+Этап 2: вывод параметров убрали, приложение печатало прямые зависимости.
+Этап 3: приложение строит граф зависимостей с учётом транзитивности
+(DFS, глубина, циклы) и печатает его. Добавлен тестовый режим: вместо
+URL репозитория берётся файл с описанием графа.
 """
 
 import argparse
 import sys
 
 from src.config import ConfigError, load_config
-from src.maven import get_direct_dependencies
+from src.graph import build_graph, format_cycles, format_graph
+from src.maven import make_children
 from src.pom import PomError
+from src.test_repo import RepoError, known_packages, parse_test_repo
 
 DEFAULT_CONFIG = "config.ini"
 EXIT_ERROR = 1
@@ -30,33 +33,41 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
-def format_dependency(dep):
-    """Одна строка вывода: groupId:artifactId:version (scope)."""
-    notes = dep.scope + (", optional" if dep.optional else "")
-    return f"{dep.name}:{dep.version or '?'} ({notes})"
+def make_source(config):
+    """Возвращает пару (корень графа, функция получения зависимостей).
+
+    В тестовом режиме зависимости берутся из файла, иначе из Maven.
+    """
+    if config.test_mode:
+        repo = parse_test_repo(config.repository)
+        if config.package_name not in known_packages(repo):
+            raise RepoError(
+                f"пакета '{config.package_name}' нет в тестовом "
+                f"репозитории"
+            )
+        return config.package_name, lambda node: repo.get(node, [])
+    root = f"{config.package_name}:{config.version}"
+    return root, make_children(config.repository, root)
 
 
-def print_dependencies(config, dependencies):
-    """Печатает заголовок и список прямых зависимостей."""
-    print(f"Прямые зависимости {config.package_name}:{config.version}")
-    if not dependencies:
-        print("  зависимостей нет")
-    for dep in dependencies:
-        print(f"  {format_dependency(dep)}")
+def print_graph(root, result, max_depth):
+    """Печатает граф и найденные циклы."""
+    print(f"Граф зависимостей {root} (максимальная глубина {max_depth})")
+    for line in format_graph(result):
+        print(f"  {line}")
+    for line in format_cycles(result):
+        print(f"  {line}")
 
 
 def run(config):
-    """Выполняет основную работу этапа 2 и возвращает код выхода."""
-    if config.test_mode:
-        print("Тестовый режим пока не поддерживается (этап 3)",
-              file=sys.stderr)
-        return EXIT_ERROR
+    """Строит и печатает граф. Возвращает код выхода."""
     try:
-        dependencies = get_direct_dependencies(config)
-    except PomError as error:
+        root, get_children = make_source(config)
+        result = build_graph(root, get_children, config.max_depth)
+    except (PomError, RepoError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return EXIT_ERROR
-    print_dependencies(config, dependencies)
+    print_graph(root, result, config.max_depth)
     return 0
 
 
