@@ -3,11 +3,18 @@
 Этап 3: модуль появился на третьем этапе. Он ничего не знает про Maven
 и файлы: список зависимостей узла ему даёт функция get_children. Поэтому
 один и тот же обход работает и с настоящим репозиторием, и с тестовым.
+Этап 4: тот же обход используется для обратных зависимостей. Нужно только
+передать ему перевёрнутый граф (см. invert_edges), поэтому сам алгоритм
+не менялся. Функции вывода получили параметры, чтобы печатать стрелку
+в другую сторону.
 """
 
 from dataclasses import dataclass, field
 
 NO_DEPENDENCIES = "(нет зависимостей)"
+NO_DEPENDENTS = "(от него никто не зависит)"
+ARROW_FORWARD = "->"
+ARROW_BACK = "<-"
 DEPTH_REACHED = "(достигнута максимальная глубина)"
 
 
@@ -64,7 +71,20 @@ def build_graph(root, get_children, max_depth):
     return result
 
 
-def format_graph(result):
+def invert_edges(edges):
+    """Переворачивает граф: для каждого узла список тех, кто от него
+    зависит. Порядок берётся из порядка узлов в исходном графе."""
+    inverted = {}
+    for node, children in edges.items():
+        inverted.setdefault(node, [])
+        for child in children:
+            parents = inverted.setdefault(child, [])
+            if node not in parents:
+                parents.append(node)
+    return inverted
+
+
+def format_graph(result, arrow=ARROW_FORWARD, empty=NO_DEPENDENCIES):
     """Возвращает строки вида 'A -> B, C' для вывода на экран."""
     lines = []
     for node, children in result.edges.items():
@@ -73,11 +93,12 @@ def format_graph(result):
         elif node in result.cut:
             text = DEPTH_REACHED
         else:
-            text = NO_DEPENDENCIES
-        lines.append(f"{node} -> {text}")
+            text = empty
+        lines.append(f"{node} {arrow} {text}")
     return lines
 
 
-def format_cycles(result):
+def format_cycles(result, arrow=ARROW_FORWARD):
     """Возвращает строки с найденными циклами."""
-    return ["Цикл: " + " -> ".join(cycle) for cycle in result.cycles]
+    separator = f" {arrow} "
+    return ["Цикл: " + separator.join(cycle) for cycle in result.cycles]
